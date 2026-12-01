@@ -1,6 +1,6 @@
 # FXAP Decryptor
 
-用于解密已获授权的 FiveM FXAP 资源。CFX Key 是可选参数：提供 Key 时先通过官方 Cfx.re Keymaster 校验并读取 grants；没有 Key、Key 校验失败，或当前 resource 的密钥数据不完整时，工具会按 resource ID 查询 Keymaster grants API。
+用于解密已获授权的 FiveM FXAP 资源。可选 `Grants.txt` 和 CFX Key：优先使用所选文件，缺项时回退原流程；有 Key 时通过官方 Cfx.re Keymaster 校验并读取 grants，无 Key 时先查询组件内 `grants.json`，缺失或不兼容时再按 resource ID 查询 Keymaster grants API。
 
 客户端密钥仍按 dump-tool 的方式由 Cloudflare `/v1/derive` 返回，真实派生算法不写入本仓库。Cloudflare 不再负责存储或查询 `grants` / `grants_clk`。
 
@@ -33,6 +33,14 @@ node . "cfxk_xxxxxxxxx" "D:\server\resources" "C:\Program Files\Java\jdk-21"
 node . "D:\server\resources" "cfxk_xxxxxxxxx"
 ```
 
+使用内存导出原型生成的 Grants.txt（也可同时传入 CFX Key、Java 目录和 `--vertex-fix`）：
+
+```powershell
+node . --grants-file "D:\导出 文件\Grants.txt" "D:\server\resources"
+```
+
+文件内容必须是原始三段式 JWT，不是组件自带的 JSON。支持 UTF-8 BOM 和首尾空白，只检查结构和字段，不验签或确认服务器归属；不会修改所选文件，也不会覆盖组件 `grants.json`。空文件、读取或解析失败会警告并回退原流程。
+
 解密后生成完整副本并进行模型修复：
 
 ```powershell
@@ -43,10 +51,12 @@ node . --vertex-fix "D:\server\resources"
 
 ## 密钥请求流程
 
-1. 提供 CFX Key 时，先向官方 Keymaster 请求 grants。只有官方校验成功后，才调用 `POST /v1/keymaster/import` 将该 Key 导入 grants API。
-2. 读取每个 `.fxap` 中的 resource ID。若本地缺少该 ID 的 `grants` 或 `grants_clk`，调用 `GET /v1/resources/:resourceId`，一次取得这两个字段。
+1. 选择 `--grants-file` 时按 resource ID 优先使用该文件；字段缺失或长度不兼容时保留可用字段，由原流程补齐。不同资源分别判断，不会因一个资源命中就关闭整个任务的 API 查询。
+2. 未选择文件或文件无效时原流程不变：有 CFX Key 先请求官方 Keymaster；无 Key 先查组件 `grants.json`，仍缺项时调用 `GET /v1/resources/:resourceId`。选择了有效文件时，缺项才启用该链路；官方校验成功后仍调用 `POST /v1/keymaster/import`，每次任务只初始化一次 CFX 回退。
 3. 存在 `grants_clk` 时，调用 Cloudflare `POST /v1/derive` 取得 32 字节客户端密钥。仓库不包含真实派生公式。
 4. grants API 查询失败但本地已有可用密钥时会警告并继续；完全没有密钥材料时，该 resource 会报告失败。
+
+本地文件命中可省去 grants 查询，但不等于离线解密：客户端派生仍可能请求 Cloudflare。日志只记录文件路径、条目数、密钥来源和回退状态，不打印 JWT 或授权值；格式合法但实际不匹配的密钥仍以解密结果判定失败。
 
 grants API 的默认 HTTPS 地址 `https://www.fengshao.icu` 和公开客户端 Bearer Token 已封装在 `fxap_only` 中，用户无需创建 `.env`，CK 免费工具箱也不提供或传入 Token。
 

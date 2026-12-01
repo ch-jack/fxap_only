@@ -7,6 +7,7 @@ const { loadInitialGrants, parseArguments } = require('../index');
 test('accepts a resource folder without a CFX key', () => {
     assert.deepEqual(parseArguments(['D:\\resources']), {
         cfxKey: null,
+        grantsFile: null,
         folder: 'D:\\resources',
         help: false,
         javaDirectory: null,
@@ -17,6 +18,7 @@ test('accepts a resource folder without a CFX key', () => {
 test('accepts folder plus Java directory without a CFX key', () => {
     assert.deepEqual(parseArguments(['D:\\resources', 'C:\\Java\\jdk-21']), {
         cfxKey: null,
+        grantsFile: null,
         folder: 'D:\\resources',
         help: false,
         javaDirectory: 'C:\\Java\\jdk-21',
@@ -31,6 +33,7 @@ test('accepts CFX key, resource folder, and optional Java directory', () => {
         'C:\\Program Files\\Java\\jdk-21',
     ]), {
         cfxKey: 'cfxk_test',
+        grantsFile: null,
         folder: 'D:\\resources',
         help: false,
         javaDirectory: 'C:\\Program Files\\Java\\jdk-21',
@@ -49,11 +52,29 @@ test('accepts vertex repair independently of positional argument order', () => {
         'C:\\Java\\jdk-21',
     ]), {
         cfxKey: null,
+        grantsFile: null,
         folder: 'D:\\resources',
         help: false,
         javaDirectory: 'C:\\Java\\jdk-21',
         vertexFix: true,
     });
+});
+
+test('accepts a grants file together with the existing options', () => {
+    const options = parseArguments([
+        '--vertex-fix', 'D:\\resources', '--grants-file', 'D:\\导出 文件 [01]\\Grants.txt',
+        'cfxk_test', 'C:\\Java\\jdk-21',
+    ]);
+    assert.equal(options.grantsFile, 'D:\\导出 文件 [01]\\Grants.txt');
+    assert.equal(options.cfxKey, 'cfxk_test');
+    assert.equal(options.folder, 'D:\\resources');
+    assert.equal(options.javaDirectory, 'C:\\Java\\jdk-21');
+    assert.equal(options.vertexFix, true);
+});
+
+test('rejects a grants-file option without a path', () => {
+    assert.throws(() => parseArguments(['D:\\resources', '--grants-file']), /requires a file path/);
+    assert.throws(() => parseArguments(['--grants-file', '--vertex-fix', 'D:\\resources']), /requires a file path/);
 });
 
 function silentLogger() {

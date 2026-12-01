@@ -499,14 +499,19 @@ class FxapDecryptor {
                     this.log(`  No grants API record was found for ${resourceId}`);
                 }
             } catch (error) {
-                const hasLocalKeyMaterial = Object.keys(effectiveGrants.grants).length > 0
-                    || Object.keys(effectiveGrants.grants_clk).length > 0;
+                const hasLocalKeyMaterial = Object.keys(grantsPayload?.grants || effectiveGrants.grants).length > 0
+                    || Object.keys(grantsPayload?.grants_clk || effectiveGrants.grants_clk).length > 0;
                 if (!hasLocalKeyMaterial) {
                     throw new Error(
                         `Keymaster grants API lookup failed for resource ${resourceId}: ${error.message}`,
                     );
                 }
                 this.log(`  Keymaster grants API lookup warning: ${error.message}`);
+            } finally {
+                // A lazy source may have added candidates for other resource IDs.
+                for (const field of ['grants', 'grants_clk']) {
+                    Object.assign(effectiveGrants[field], grantsPayload?.[field]);
+                }
             }
         }
 

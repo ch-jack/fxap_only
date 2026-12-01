@@ -14,7 +14,7 @@ const {
 } = require('./src/discover');
 const { resolveJava } = require('./src/java-decompiler');
 const { fetchGrants } = require('./src/keymaster');
-const { createLocalFirstGrantsLookup } = require('./src/local-grants');
+const { createLocalFirstGrantsLookup, loadGrantsFile, normalizeLocalHex } = require('./src/local-grants');
 const { repairDecryptedResources } = require('./src/vertex-fixer');
 
 function printUsage() {
@@ -22,8 +22,8 @@ function printUsage() {
 FXAP Decryptor
 
 Usage:
-  node . [--vertex-fix] <folder> [java-folder]
-  node . [--vertex-fix] <cfx-key> <folder> [java-folder]
+  node . [--vertex-fix] [--grants-file Grants.txt] <folder> [java-folder]
+  node . [--vertex-fix] [--grants-file Grants.txt] <cfx-key> <folder> [java-folder]
 
 Examples:
   node . "D:\\server\\resources\\my_resource"
@@ -31,6 +31,8 @@ Examples:
   node . "cfxk_xxxxxxxxx" "D:\\server\\resources" "C:\\Program Files\\Java\\jdk-21"
 
 The CFX key is optional. Client keys are requested from Cloudflare /v1/derive.
+--grants-file reads the original JWT exported as Grants.txt. Its records take
+priority; missing or invalid fields fall back to the original grants sources.
 After a CFX key passes official Keymaster validation, its grants are imported
 into the Keymaster grants API. Without a key, grants and grants_clk are queried
 by resource ID. The client-key derivation formula is not included here.
@@ -46,9 +48,16 @@ function parseArguments(argv) {
     }
     const positional = [];
     let vertexFix = false;
-    for (const argument of argv) {
+    let grantsFile = null;
+    for (let index = 0; index < argv.length; index += 1) {
+        const argument = argv[index];
         if (argument === '--vertex-fix') {
             vertexFix = true;
+        } else if (argument === '--grants-file') {
+            grantsFile = argv[++index];
+            if (!grantsFile || grantsFile.startsWith('--')) {
+                throw new Error('--grants-file requires a file path');
+            }
         } else if (argument.startsWith('--')) {
             throw new Error(`Unknown option: ${argument}`);
         } else {
@@ -62,6 +71,7 @@ function parseArguments(argv) {
     if (positional.length === 1) {
         return {
             cfxKey: null,
+            grantsFile,
             folder: positional[0],
             help: false,
             javaDirectory: null,
@@ -73,6 +83,7 @@ function parseArguments(argv) {
     if (first.startsWith('cfxk_')) {
         return {
             cfxKey: first,
+            grantsFile,
             folder: second,
             help: false,
             javaDirectory: third || null,
@@ -82,6 +93,7 @@ function parseArguments(argv) {
     if (second.startsWith('cfxk_')) {
         return {
             cfxKey: second,
+            grantsFile,
             folder: first,
             help: false,
             javaDirectory: third || null,
@@ -91,6 +103,7 @@ function parseArguments(argv) {
     if (positional.length === 2) {
         return {
             cfxKey: null,
+            grantsFile,
             folder: first,
             help: false,
             javaDirectory: second,
@@ -153,6 +166,63 @@ async function loadInitialGrants(cfxKey, dependencies = {}) {
     return grantsPayload;
 }
 
+async function loadGrantsSources(options, dependencies = {}) {
+    const logger = dependencies.logger || console;
+    const remoteLookup = dependencies.fetchResourceGrants || fetchResourceGrants;
+    const originalLookup = options.cfxKey
+        ? remoteLookup
+        : createLocalFirstGrantsLookup({
+            filePath: dependencies.localGrantsFile,
+            logger,
+            remoteLookup,
+        });
+    const selected = options.grantsFile
+        ? loadGrantsFile(options.grantsFile, { logger })
+        : null;
+    if (!selected) {
+        return {
+            grantsPayload: await loadInitialGrants(options.cfxKey, dependencies),
+            grantsLookup: originalLookup,
+        };
+    }
+
+    const grantsPayload = {
+        grants: { ...selected.grants },
+        grants_clk: { ...selected.grants_clk },
+    };
+    let fallbackLookup = null;
+    return {
+        grantsPayload,
+        grantsLookup: createLocalFirstGrantsLookup({
+            payload: selected,
+            source: 'selected Grants.txt',
+            logger,
+            remoteLookup: async (resourceId) => {
+                if (!fallbackLookup) {
+                    const payload = await loadInitialGrants(options.cfxKey, dependencies);
+                    for (const [field, length] of [['grants', 64], ['grants_clk', 96]]) {
+                        for (const [id, value] of Object.entries(payload[field])) {
+                            const normalized = normalizeLocalHex(value, length);
+                            if (normalized && !grantsPayload[field][id]) {
+                                grantsPayload[field][id] = normalized;
+                            }
+                        }
+                    }
+                    fallbackLookup = options.cfxKey
+                        ? createLocalFirstGrantsLookup({
+                            payload,
+                            source: 'official Keymaster',
+                            logger,
+                            remoteLookup: originalLookup,
+                        })
+                        : originalLookup;
+                }
+                return fallbackLookup(resourceId);
+            },
+        }),
+    };
+}
+
 async function main(argv = process.argv.slice(2)) {
     let options;
     try {
@@ -187,13 +257,7 @@ async function main(argv = process.argv.slice(2)) {
         console.log(`Java: ${explicitJava}`);
     }
 
-    const grantsPayload = await loadInitialGrants(options.cfxKey);
-    const grantsLookup = options.cfxKey
-        ? (resourceId) => fetchResourceGrants(resourceId)
-        : createLocalFirstGrantsLookup({
-            logger: console,
-            remoteLookup: (resourceId) => fetchResourceGrants(resourceId),
-        });
+    const { grantsPayload, grantsLookup } = await loadGrantsSources(options);
 
     const tempSession = fs.mkdtempSync(path.join(os.tmpdir(), 'fxap-decryptor-'));
     let failedFiles = 0;
@@ -303,6 +367,7 @@ module.exports = {
     formatStats,
     main,
     loadInitialGrants,
+    loadGrantsSources,
     parseArguments,
     safeRemoveTemp,
 };

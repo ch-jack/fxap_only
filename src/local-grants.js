@@ -3,6 +3,7 @@
 const fs = require('fs');
 const path = require('path');
 const { normalizeResourceId } = require('./cloudflare-grants');
+const { decodeJwtPayload } = require('./keymaster');
 
 const DEFAULT_LOCAL_GRANTS_FILE = path.resolve(__dirname, '..', 'grants.json');
 
@@ -13,12 +14,55 @@ function normalizeLocalHex(value, length) {
     return value.toLowerCase();
 }
 
+function loadGrantsFile(filePath, options = {}) {
+    const logger = options.logger || console;
+    try {
+        const resolved = path.resolve(filePath);
+        const token = fs.readFileSync(resolved, 'utf8').replace(/^\uFEFF/, '').trim();
+        if (!/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
+            throw new Error('expected a complete grants JWT');
+        }
+        const payload = decodeJwtPayload(token);
+        for (const field of ['grants', 'grants_clk']) {
+            if (!payload[field] || typeof payload[field] !== 'object'
+                || Array.isArray(payload[field])) {
+                throw new Error('expected grants and grants_clk objects');
+            }
+        }
+
+        const result = { grants: {}, grants_clk: {} };
+        let invalidEntries = 0;
+        for (const [field, length] of [['grants', 64], ['grants_clk', 96]]) {
+            for (const [resourceId, value] of Object.entries(payload[field])) {
+                const normalized = normalizeLocalHex(value, length);
+                if (normalized) {
+                    result[field][resourceId] = normalized;
+                } else {
+                    invalidEntries += 1;
+                }
+            }
+        }
+        logger.log(
+            `Selected Grants.txt: ${resolved} (grants=${Object.keys(result.grants).length}, `
+            + `grants_clk=${Object.keys(result.grants_clk).length})`,
+        );
+        if (invalidEntries > 0) {
+            logger.warn(`Selected Grants.txt ignored ${invalidEntries} invalid entries; missing fields will use the original grants sources.`);
+        }
+        return result;
+    } catch (error) {
+        logger.warn(`Selected Grants.txt could not be read; using the original grants sources: ${error.message}`);
+        return null;
+    }
+}
+
 function createLocalFirstGrantsLookup(options = {}) {
     const filePath = path.resolve(options.filePath || DEFAULT_LOCAL_GRANTS_FILE);
     const remoteLookup = options.remoteLookup;
     const logger = options.logger || console;
-    let loadAttempted = false;
-    let localPayload = null;
+    const source = options.source || 'local grants.json';
+    let loadAttempted = !!options.payload;
+    let localPayload = options.payload || null;
 
     const logWarning = (message) => {
         if (logger && typeof logger.warn === 'function') {
@@ -65,7 +109,7 @@ function createLocalFirstGrantsLookup(options = {}) {
             grants: normalizeLocalHex(payload?.grants?.[normalizedResourceId], 64),
             grants_clk: normalizeLocalHex(payload?.grants_clk?.[normalizedResourceId], 96),
             resourceId: normalizedResourceId,
-            source: 'local grants.json',
+            source,
         };
         const hasLocalGrant = !!local.grants;
         const hasLocalClock = !!local.grants_clk;
@@ -85,7 +129,7 @@ function createLocalFirstGrantsLookup(options = {}) {
                 throw error;
             }
             logWarning(
-                `Local grants.json supplied partial key material for ${normalizedResourceId}; `
+                `${source} supplied partial key material for ${normalizedResourceId}; `
                 + `grants API fallback warning: ${error.message}`,
             );
             return local;
@@ -104,8 +148,10 @@ function createLocalFirstGrantsLookup(options = {}) {
             || (!hasLocalClock && !!remote.grants_clk);
         if (hasLocalGrant || hasLocalClock) {
             merged.source = remoteAddedMaterial
-                ? 'local grants.json + Keymaster grants API'
-                : 'local grants.json';
+                ? `${source} + ${remote.source || 'Keymaster grants API'}`
+                : source;
+        } else if (remote.source) {
+            merged.source = remote.source;
         }
         return merged;
     };
@@ -114,5 +160,6 @@ function createLocalFirstGrantsLookup(options = {}) {
 module.exports = {
     DEFAULT_LOCAL_GRANTS_FILE,
     createLocalFirstGrantsLookup,
+    loadGrantsFile,
     normalizeLocalHex,
 };
